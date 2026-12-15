@@ -2,6 +2,7 @@ import * as g from './geo.js';
 import * as db from './db.js';
 import { Roads, match, ahead, cellId, pathLimit } from './road.js';
 
+const VER = '3'; // come V in sw.js
 const $ = s => document.querySelector(s), esc = s => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const ls = { get(k, d) { try { return JSON.parse(localStorage['scia.' + k]) ?? d; } catch { return d; } }, set(k, v) { try { localStorage['scia.' + k] = JSON.stringify(v); } catch { } } };
@@ -15,7 +16,7 @@ const hm = t => new Date(t).toLocaleTimeString('it-IT', { hour: '2-digit', minut
 const ic = { nav: '<path d="M12 3l7 17-7-4-7 4z"/>', list: '<circle cx="6" cy="19" r="2.5"/><circle cx="18" cy="5" r="2.5"/><path d="M8.5 19H16a3.5 3.5 0 000-7H8a3.5 3.5 0 010-7h7.500"/>', flag: '<path d="M5 21V4h13l-3 4.500 3 4.500H5"/>', car: '<path d="M3 16v-4l2-5h14l2 5v4z"/><circle cx="7.500" cy="17" r="2"/><circle cx="16.500" cy="17" r="2"/><path d="M4 12h16"/>', moto: '<circle cx="5" cy="16" r="3.500"/><circle cx="19" cy="16" r="3.500"/><path d="M5 16l4-6h6l4 6M9 10l3 6h3l1-9h-3"/>', back: '<path d="M15 5l-7 7 7 7"/>', loc: '<circle cx="12" cy="12" r="6"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/>', edit: '<path d="M4 20h4L19 9l-4-4L4 16z"/>' };
 const svg = n => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${ic[n]}</svg>`;
 
-let S = { trips: [], segs: [], runs: [], vehs: [] }, view = { tab: 'drive' }, rec = null, last = null, follow = true, watch = null, cur = null;
+let swr = null, S = { trips: [], segs: [], runs: [], vehs: [] }, view = { tab: 'drive' }, rec = null, last = null, follow = true, watch = null, cur = null;
 const roads = new Roads(db, ls); let road = null;
 const veh = id => S.vehs.find(v => v.id === id) || { name: 'Veicolo eliminato', type: 'auto' };
 const curVeh = () => S.vehs.find(v => v.id === ls.get('veh')) || S.vehs[0];
@@ -304,7 +305,8 @@ function garageView(P) {
   <section class="sec"><h2>Aspetto</h2><div class="seg" style="margin-top:10px" role="group" aria-label="Aspetto">${[['auto', 'Automatico'], ['light', 'Giorno'], ['dark', 'Notte']].map(([k, l]) => `<button data-th="${k}" aria-pressed="${th === k}">${l}</button>`).join('')}</div></section>
   <section class="sec"><h2>Avvisi sulla strada</h2><div class="seg" style="margin:10px 0" role="group" aria-label="Avvisi autovelox">${[[1, 'Autovelox attivi'], [0, 'Spenti']].map(([k, l]) => `<button data-cam="${k}" aria-pressed="${ls.get('cams', true) === !!k}">${l}</button>`).join('')}</div>
   <p class="mut" style="margin:6px 0 12px">Limiti e autovelox fissi vengono da OpenStreetMap: possono mancare o essere vecchi, valgono sempre i cartelli. Incidenti e lavori in tempo reale richiedono una chiave gratuita TomTom.</p><button class="btn wide" data-a="tomtom">${ls.get('tt') ? 'Incidenti e lavori: attivi' : 'Attiva incidenti e lavori'}</button></section>
-  <section class="sec"><h2>Backup</h2><p class="mut" style="margin:6px 0 12px">I dati stanno solo su questo dispositivo. Se cancelli l'app o i dati del browser li perdi: salva una copia ogni tanto.</p><div class="row wrap"><button class="btn g" data-a="backup">Salva copia</button><button class="btn g" data-a="restore">Ripristina</button></div></section>`;
+  <section class="sec"><h2>Backup</h2><p class="mut" style="margin:6px 0 12px">I dati stanno solo su questo dispositivo. Se cancelli l'app o i dati del browser li perdi: salva una copia ogni tanto.</p><div class="row wrap"><button class="btn g" data-a="backup">Salva copia</button><button class="btn g" data-a="restore">Ripristina</button></div></section>
+  <div class="row sec"><span class="g mut">Versione ${VER}</span><button class="btn" data-a="update">Cerca aggiornamenti</button></div>`;
 }
 async function editVeh(v) {
   const r = await form(v ? 'Modifica veicolo' : 'Nuovo veicolo', [{ id: 'name', label: 'Nome', value: v?.name, req: true }, { id: 'type', label: 'Tipo', value: v?.type || 'auto', options: [['auto', 'Auto'], ['moto', 'Moto']] }, { id: 'l100', label: 'Consumo medio (l/100 km)', hint: 'Facoltativo, per stimare il costo dei giri', type: 'number', value: v?.l100 }, { id: 'price', label: 'Prezzo carburante (€/l)', hint: 'Facoltativo', type: 'number', value: v?.price }], 'Salva', v && S.vehs.length > 1 && !S.trips.some(t => t.vehId === v.id) ? 'Elimina veicolo' : '');
@@ -333,6 +335,7 @@ async function tomtom() {
 }
 const actions = {
   tomtom,
+  async update() { if (!swr) return toast('Aggiornamenti non disponibili qui'); toast('Controllo…'); try { await swr.update(); if (!swr.installing && !swr.waiting) toast('Hai già l\'ultima versione'); } catch { toast('Non riesco a controllare: verifica la connessione'); } },
   start, stop, loc() { follow = true; gps(); if (last) movePuck(last, 0); hud(); }, gpx: importGPX, restore,
   back() { const v = view; go(v.cut ? { tab: 'trips', id: v.id } : v.from || { tab: v.tab }); },
   cut() { if (view.ctx.s.d.at(-1) < 300) return toast('Giro troppo corto per ricavarne un tratto'); go({ ...view, cut: true }); }, 'cut-save': saveCut, 'add-veh': () => editVeh(),
@@ -366,4 +369,8 @@ try {
     if (a === 'r') { gps(); newRec(L[0].t0, L[0].vehId, pts); } if (a === 'd') await db.write([['live', 'clear']]);
   }
 } catch (e) { console.error(e); toast('L\'app non riesce ad aprire l\'archivio. Se sei in navigazione privata, usa una finestra normale.', 1e5); }
-if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => { });
+if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+  const had = !!navigator.serviceWorker.controller; // versione nuova pronta: si ricarica da sola, mai durante un giro
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (!had) return; if (!rec && !$('#dlg').open) location.reload(); else toast('Aggiornamento pronto: riapri l\'app a fine giro'); });
+  navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(r => { swr = r; document.addEventListener('visibilitychange', () => { if (!document.hidden && !rec) r.update().catch(() => { }); }); }).catch(() => { });
+}

@@ -20,6 +20,6 @@ App web senza server: giri e tratti restano sul dispositivo (IndexedDB). Per map
 
 ## Sviluppo
 Nessuna build. In locale: `python3 -m http.server` e poi `http://localhost:8000`. Test: `npm test`.
-Quando modifichi i file, aumenta la versione `V` in `sw.js`.
+Quando modifichi i file, aumenta la versione `V` in `sw.js` e `VER` in `js/app.js`.
 
 Traffico © TomTom. Mappe: OpenFreeMap, © OpenMapTiles, dati © OpenStreetMap. MapLibre GL JS (licenza in `vendor/`). Carattere Overpass (SIL OFL 1.1).

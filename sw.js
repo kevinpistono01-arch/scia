@@ -1,5 +1,5 @@
 // App disponibile senza rete; le zone di mappa già viste restano in memoria
-const V = 'scia-2', TILES = 'scia-mappe', MAX = 1500;
+const V = 'scia-3', TILES = 'scia-mappe', MAX = 1500;
 const SHELL = ['./', 'app.css', 'js/app.js', 'js/geo.js', 'js/db.js', 'js/road.js', 'vendor/maplibre-gl.js', 'vendor/maplibre-gl.css', 'vendor/overpass.woff2', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-180.png'];
 self.addEventListener('install', e => e.waitUntil(caches.open(V).then(c => c.addAll(SHELL.map(u => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(caches.keys().then(k => Promise.all(k.filter(x => x.startsWith('scia-') && x !== V && x !== TILES).map(x => caches.delete(x)))).then(() => self.clients.claim())));
@@ -11,5 +11,5 @@ async function tile(r) {
 self.addEventListener('fetch', e => {
   const u = new URL(e.request.url); if (e.request.method !== 'GET') return;
   if (u.hostname === 'tiles.openfreemap.org') return e.respondWith(tile(e.request));
-  if (u.origin === location.origin) e.respondWith(fetch(e.request).then(x => { if (x.ok) { const y = x.clone(); caches.open(V).then(c => c.put(e.request, y)); } return x; }).catch(() => caches.match(e.request, { ignoreSearch: true }).then(x => x || (e.request.mode === 'navigate' ? caches.match('./') : Response.error()))));
+  if (u.origin === location.origin) e.respondWith(fetch(e.request.url, { cache: 'no-cache' }).then(x => { if (x.ok) { const y = x.clone(); caches.open(V).then(c => c.put(e.request, y)); } return x; }).catch(() => caches.match(e.request, { ignoreSearch: true }).then(x => x || (e.request.mode === 'navigate' ? caches.match('./') : Response.error()))));
 });
