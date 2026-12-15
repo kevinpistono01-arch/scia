@@ -1,11 +1,11 @@
-// Archivio locale (IndexedDB): nulla esce dal dispositivo
+// Archivio locale (IndexedDB): giri e tratti restano sul dispositivo
 let db;
 const req = r => new Promise((ok, no) => { r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
-export const STORES = ['trips', 'tracks', 'segs', 'runs', 'vehs', 'live'];
+export const STORES = ['trips', 'tracks', 'segs', 'runs', 'vehs', 'live', 'cells'];
 export async function open() {
-  const r = indexedDB.open('scia', 1);
-  r.onupgradeneeded = () => STORES.forEach(s => r.result.createObjectStore(s, { keyPath: 'id' }));
-  db = await req(r);
+  const r = indexedDB.open('scia', 2);
+  r.onupgradeneeded = () => STORES.filter(s => !r.result.objectStoreNames.contains(s)).forEach(s => r.result.createObjectStore(s, { keyPath: 'id' }));
+  db = await req(r); db.onversionchange = () => db.close();
 }
 const tx = (s, m = 'readonly') => db.transaction(s, m).objectStore(s);
 export const all = s => req(tx(s).getAll());

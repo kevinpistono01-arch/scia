@@ -1,5 +1,6 @@
 import * as g from './geo.js';
 import * as db from './db.js';
+import { Roads, match, ahead, cellId, pathLimit } from './road.js';
 
 const $ = s => document.querySelector(s), esc = s => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
@@ -15,6 +16,7 @@ const ic = { nav: '<path d="M12 3l7 17-7-4-7 4z"/>', list: '<circle cx="6" cy="1
 const svg = n => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${ic[n]}</svg>`;
 
 let S = { trips: [], segs: [], runs: [], vehs: [] }, view = { tab: 'drive' }, rec = null, last = null, follow = true, watch = null, cur = null;
+const roads = new Roads(db, ls); let road = null;
 const veh = id => S.vehs.find(v => v.id === id) || { name: 'Veicolo eliminato', type: 'auto' };
 const curVeh = () => S.vehs.find(v => v.id === ls.get('veh')) || S.vehs[0];
 
@@ -47,7 +49,7 @@ async function saveFile(name, text, type) {
 const mq = matchMedia('(prefers-color-scheme: dark)'), isDark = () => { const t = ls.get('theme', 'auto'); return t === 'auto' ? mq.matches : t === 'dark'; };
 const styleUrl = () => `https://tiles.openfreemap.org/styles/${isDark() ? 'dark' : 'liberty'}`;
 const blank = () => ({ version: 8, sources: {}, layers: [{ id: 'bg', type: 'background', paint: { 'background-color': isDark() ? '#0c1016' : '#e9ecef' } }] });
-const FC = f => ({ type: 'FeatureCollection', features: f || [] }), data = { old: FC(), tail: FC(), hi: FC(), dots: FC() };
+const FC = f => ({ type: 'FeatureCollection', features: f || [] }), data = { old: FC(), tail: FC(), hi: FC(), dots: FC(), warn: FC() };
 let map = null, puck = null;
 function applyTheme() { const t = ls.get('theme', 'auto'); if (t === 'auto') delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = t; }
 function initMap() {
@@ -58,10 +60,15 @@ function initMap() {
   map.on('style.load', () => { ok = true; addLayers(); });
   map.on('error', e => { if (!ok && !map.isStyleLoaded()) { ok = true; map.setStyle(blank()); toast('Mappa non raggiungibile: la registrazione funziona lo stesso'); } else console.warn(e.error?.message); });
   ['dragstart', 'zoomstart', 'rotatestart'].forEach(n => map.on(n, e => { if (e.originalEvent && follow) { follow = false; hud(); } }));
+  map.on('click', e => { const f = map.getLayer('warn') && map.queryRenderedFeatures([[e.point.x - 18, e.point.y - 18], [e.point.x + 18, e.point.y + 18]], { layers: ['warn'] })[0]; if (f) toast(f.properties.t, 6000); });
   const el = document.createElement('div'); el.className = 'puck'; el.innerHTML = '<svg viewBox="0 0 46 46"><circle cx="23" cy="23" r="21" fill="#fff"/><path d="M23 8l11 27-11-6-11 6z" fill="#0a4fa8"/></svg>';
   puck = new maplibregl.Marker({ element: el, rotationAlignment: 'map', pitchAlignment: 'map' });
 }
+const badge = (c, p) => `<svg xmlns="http://www.w3.org/2000/svg" width="72" height="72" viewBox="0 0 36 36"><circle cx="18" cy="18" r="16" fill="${c}" stroke="#fff" stroke-width="3"/><g fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">${p}</g></svg>`;
+const BADGES = { cam: badge('#141821', '<path d="M10 14h11v8H10zM21 17l5-2.500v7L21 19M15 22v4"/>'), inc: badge('#c4162f', '<path d="M18 10v9M18 25v.1"/>'), lav: badge('#d96500', '<path d="M18 10l5 14h-10zM11 25h14M15.500 18h5"/>'), stop: badge('#c4162f', '<path d="M11 18h14"/>') };
+function addBadges() { for (const k in BADGES) { const i = new Image(72, 72); i.onload = () => { if (!map.hasImage(k)) map.addImage(k, i, { pixelRatio: 2 }); }; i.src = 'data:image/svg+xml,' + encodeURIComponent(BADGES[k]); } }
 function addLayers() {
+  addBadges();
   const ls0 = map.getStyle().layers;
   for (const l of ls0) if (l.type === 'symbol' && /name/.test(JSON.stringify(l.layout?.['text-field'] || ''))) try { map.setLayoutProperty(l.id, 'text-field', ['coalesce', ['get', 'name:it'], ['get', 'name']]); } catch { }
   const before = ls0.find((l, i) => l.type === 'symbol' && !ls0.slice(i).some(x => x.type === 'line'))?.id;
@@ -75,9 +82,29 @@ function addLayers() {
     add({ id: s + 'g', type: 'line', source: s, filter: ['==', ['get', 'g'], 1], layout: j, paint: { 'line-color': ['get', 'c'], 'line-width': w(2, 4, 8), 'line-dasharray': [1, 2] } });
   }
   if (!map.getLayer('dots')) map.addLayer({ id: 'dots', type: 'circle', source: 'dots', paint: { 'circle-radius': 7, 'circle-color': ['get', 'c'], 'circle-stroke-color': '#fff', 'circle-stroke-width': 3 } });
+  if (!map.getLayer('warn')) map.addLayer({ id: 'warn', type: 'symbol', source: 'warn', minzoom: 9, layout: { 'icon-image': ['get', 'ic'], 'icon-allow-overlap': true, 'icon-size': ['interpolate', ['linear'], ['zoom'], 9, .6, 15, 1] } });
 }
 function draw(k, f) { data[k] = f || FC(); map?.getSource(k)?.setData(data[k]); }
-const clearMap = () => Object.keys(data).forEach(k => draw(k));
+const clearMap = () => { Object.keys(data).forEach(k => draw(k)); if (view.tab === 'drive') drawWarn(); };
+const camsOn = () => ls.get('cams', true) ? roads.cams() : [];
+function drawWarn() {
+  const pt = (x, ic, t) => ({ type: 'Feature', properties: { ic, t }, geometry: { type: 'Point', coordinates: [x.lo, x.la] } });
+  draw('warn', FC([...camsOn().map(c => pt(c, 'cam', `Autovelox${c.lim ? `, limite ${c.lim} km/h` : ''}`)), ...roads.inc.map(i => pt(i, i.ic, i.txt ? `${i.t}: ${i.txt}` : i.t))]));
+}
+// Limite, autovelox e traffico attorno alla posizione
+function lookRoad(p) {
+  const h = p.v > 2 ? cur : null, go = r => r && view.tab === 'drive' && drawWarn();
+  if (h != null || !road) road = match(roads.cells(), p, h, road?.way.id);
+  roads.follow(p, h)?.then(go); const key = ls.get('tt');
+  if (key) roads.traffic(p, key).then(go).catch(e => { if (e.message === 'chiave' && !lookRoad.w) { lookRoad.w = 1; toast('La chiave TomTom non è valida: controllala in Garage', 6000); } });
+}
+const metri = d => d < 1000 ? `${Math.max(0, Math.round(d / 50) * 50)} m` : `${nf(d / 1000, 1)} km`;
+function warning() { // l'avviso più vicino davanti a te
+  if (!last || cur == null || last.v < 2) return null;
+  const c = ahead(camsOn(), last, cur, 700, road?.way.n), i = ahead(roads.inc, last, cur, 1500);
+  if (c && (!i || c.d < i.d)) return { t: 'Autovelox', d: c.d, s: c.x.lim ? `Limite ${c.x.lim} km/h` : 'Controlla il limite' };
+  return i && { t: i.x.t, d: i.d, s: i.x.txt };
+}
 const dot = (p, c) => ({ type: 'Feature', properties: { c }, geometry: { type: 'Point', coordinates: [p.lo, p.la] } });
 const pathLine = p => FC([{ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: p.map(x => [x.lo, x.la]) } }]);
 function fit(pts) {
@@ -110,7 +137,7 @@ function onFix(q) {
   const c = q.coords, now = Date.now(), f = { t: Math.abs(q.timestamp - now) > 60000 ? now : Math.round(q.timestamp), la: c.latitude, lo: c.longitude, v: c.speed, al: c.altitude, h: c.speed > 1.5 ? c.heading : null, ac: c.accuracy };
   const p0 = last, p = g.accept(p0, f); if (!p) return; last = p;
   if (p.h != null) cur = p.h; else if (p0 && p.v > 2 && g.dist(p0, p) > 3) cur = g.bearing(p0, p);
-  if (rec && !rec.paused) addPoint(p);
+  lookRoad(p); if (rec && !rec.paused) addPoint(p);
   movePuck(p, p0 && p.t - p0.t < 3000 ? 1000 : 0);
   if (!rec && now - (onFix.s || 0) > 1e4) { onFix.s = now; ls.set('pos', [p.lo, p.la]); }
 }
@@ -138,6 +165,8 @@ function tick() {
   if (!rec) return; const e = $('#v'); if (!e) return; const stale = !last || Date.now() - last.t > 8000, v = last && !stale ? last.v : 0;
   e.textContent = last && (!stale || last.v === 0) ? Math.round(v * 3.6) : '–'; $('.spd').style.setProperty('--c', g.color(v * 3.6 / TOP));
   $('#k').textContent = km(rec.dist); $('#t').textContent = dur(Math.max(0, Date.now() - rec.t0) / 1000); $('#m').textContent = rec.moving > 5 ? kmh(rec.dist / rec.moving) : '–';
+  const lim = !stale && road?.lim, L = $('#lim'); L.hidden = !lim; L.textContent = lim || ''; $('.spd').classList.toggle('over', !!lim && v * 3.6 > lim + g.TOL);
+  const w = stale ? null : warning(), A = $('#al'); A.hidden = !w; if (w) { $('#at').textContent = `${w.t} tra ${metri(w.d)}`; $('#as').textContent = w.s; }
   const x = rec.ms.find(x => x.m.run), box = $('#seg'); box.hidden = !x || !last; if (!x || !last) return;
   const r = x.m.run, s = x.m.seg, el = Math.max(0, last.t - r.t0) / 1000;
   if (s.kind === 'pista') { $('#sn').textContent = s.name; $('#sv').textContent = x.best?.split ? delta(el - g.timeAt(x.best.split, r.s) / 1000) : lap(el); $('#st').textContent = x.best ? 'sul tuo record' : 'primo giro'; }
@@ -145,7 +174,7 @@ function tick() {
 }
 async function start() {
   if (!ls.get('seen')) { if (!await ask('Prima di partire', 'Metti il telefono nel supporto e avvia da fermo. Tieni l\'app aperta e lo schermo acceso: se blocchi il telefono o passi a un\'altra app, la registrazione si interrompe finché non torni qui.', [['Ho capito, parti', 1, 'pri'], ['Annulla', null]])) return; ls.set('seen', 1); }
-  gps(); last = null; await db.write([['live', 'clear']]); newRec(Date.now(), curVeh().id);
+  gps(); last = null; road = null; await db.write([['live', 'clear']]); newRec(Date.now(), curVeh().id);
 }
 async function stop() {
   rec.paused = true; const a = await ask('Giro in pausa', `${km(rec.dist)} km registrati`, [['Termina e salva', 'end', 'pri'], ['Riprendi', 'go'], ['Scarta il giro', 'del', 'bad']]);
@@ -188,7 +217,7 @@ function hud() {
   if (view.tab !== 'drive') { H.innerHTML = view.id ? '<div class="leg float" id="leg" hidden></div>' : ''; return; }
   const loc = `<button class="loc float" data-a="loc" aria-label="Centra sulla mia posizione"${rec && follow ? ' hidden' : ''}>${svg('loc')}</button>`;
   if (rec) { if ($('#v')) { $('.loc').hidden = follow; return; }
-    H.innerHTML = `<div class="top float" id="seg" hidden><span id="sn"></span><b id="sv"></b><span id="st"></span></div>${loc}<div class="spd float"><b id="v">–</b><span>km/h</span></div>
+    H.innerHTML = `<div class="tops"><div class="top al" id="al" role="alert" hidden><b id="at"></b><span id="as"></span></div><div class="top" id="seg" hidden><span id="sn"></span><b id="sv"></b><span id="st"></span></div></div>${loc}<div class="lim" id="lim" aria-label="Limite di velocità" hidden></div><div class="spd float"><b id="v">–</b><span>km/h</span></div>
     <div class="bar"><div><b id="k">0,0</b><small>km</small></div><div><b id="t">0:00</b><small>tempo</small></div><div><b id="m">–</b><small>media km/h</small></div><button class="btn pri" data-a="stop">Stop</button></div>`; return tick(); }
   const c = curVeh();
   H.innerHTML = `${loc}<div class="start float">${S.vehs.length > 1 ? `<div class="seg" role="group" aria-label="Veicolo">${S.vehs.map(v => `<button data-veh="${v.id}" aria-pressed="${v.id === c.id}">${svg(v.type === 'moto' ? 'moto' : 'car')}${esc(v.name)}</button>`).join('')}</div>` : ''}<button class="btn pri go" data-a="start">Parti</button></div>`;
@@ -246,10 +275,12 @@ function cutView(P, v) {
   const upd = () => { const a = +$('#r0').value, b = +$('#r1').value; v.i0 = Math.max(1, at(s.d, Math.min(a, b) / 1000 * D)); v.i1 = Math.max(v.i0 + 1, Math.min(pts.length - 1, at(s.d, Math.max(a, b) / 1000 * D))); $('#cl').textContent = `Lunghezza ${km(s.d[v.i1] - s.d[v.i0])} km`; draw('hi', pathLine(pts.slice(v.i0, v.i1 + 1))); draw('dots', FC([dot(pts[v.i0], '#0a7a4b'), dot(pts[v.i1], '#141821')])); };
   $('#r0').oninput = $('#r1').oninput = upd; upd();
 }
-const segFields = s => [{ id: 'name', label: 'Nome', value: s?.name, req: true }, { id: 'kind', label: 'Dove si trova', value: s?.kind || 'strada', options: [['strada', 'Strada aperta al traffico'], ['pista', 'Pista o strada chiusa']] }, { id: 'limit', label: 'Limite di velocità (km/h)', hint: 'I passaggi oltre il limite non valgono per il record', type: 'number', min: 10, value: s?.limit || 50, req: true }];
+const segFields = (s, sug) => [{ id: 'name', label: 'Nome', value: s?.name, req: true }, { id: 'kind', label: 'Dove si trova', value: s?.kind || 'strada', options: [['strada', 'Strada aperta al traffico'], ['pista', 'Pista o strada chiusa']] }, { id: 'limit', label: 'Limite di velocità (km/h)', hint: `${sug ? 'Proposto dalla mappa, controlla i cartelli. ' : ''}I passaggi oltre il limite non valgono per il record`, type: 'number', min: 10, value: s?.limit || sug || 50, req: true }];
 async function saveCut() {
   const v = view, { pts } = v.ctx, path = g.makePath(pts, v.i0, v.i1); if (path.length < 4 || g.pathLen(path) < 300) return toast('Il tratto deve essere lungo almeno 300 m');
-  const f = await form('Salva il tratto', segFields()); if (!f) return;
+  const ids = [...new Set(path.map(p => cellId(p.la, p.lo)))].slice(0, 6); toast('Cerco il limite di velocità…', 6000);
+  const cells = await Promise.race([Promise.all(ids.map(i => roads.cell(i).catch(() => null))), new Promise(r => setTimeout(r, 6000, []))]); $('#toast').hidden = true; if (view !== v) return;
+  const f = await form('Salva il tratto', segFields(null, pathLimit(cells.filter(Boolean), path))); if (!f) return;
   const seg = { id: uid(), name: f.name || 'Tratto', kind: f.kind, limit: f.limit || 50, path, len: g.pathLen(path), th: thumb(path), made: Date.now() };
   await rescan(seg); go({ tab: 'segs', id: seg.id }); const n = S.runs.filter(r => r.segId === seg.id).length; toast(n > 1 ? `Trovati ${n} passaggi nei tuoi giri` : 'Tratto salvato');
 }
@@ -271,6 +302,8 @@ function garageView(P) {
   const th = ls.get('theme', 'auto');
   P.innerHTML = `<h1>Garage</h1><ul class="list">${S.vehs.map(v => { const T = S.trips.filter(t => t.vehId === v.id); return `<li><button class="it" data-ev="${v.id}"><span class="ic">${svg(v.type === 'moto' ? 'moto' : 'car')}</span><span class="g"><strong>${esc(v.name)}</strong><small>${T.length} ${T.length === 1 ? 'giro' : 'giri'}${v.l100 ? `, ${nf(v.l100, 1)} l/100 km` : ''}</small></span><b>${km(T.reduce((s, t) => s + t.st.dist, 0))} km</b></button></li>`; }).join('')}</ul><button class="btn wide" data-a="add-veh">Aggiungi veicolo</button>
   <section class="sec"><h2>Aspetto</h2><div class="seg" style="margin-top:10px" role="group" aria-label="Aspetto">${[['auto', 'Automatico'], ['light', 'Giorno'], ['dark', 'Notte']].map(([k, l]) => `<button data-th="${k}" aria-pressed="${th === k}">${l}</button>`).join('')}</div></section>
+  <section class="sec"><h2>Avvisi sulla strada</h2><div class="seg" style="margin:10px 0" role="group" aria-label="Avvisi autovelox">${[[1, 'Autovelox attivi'], [0, 'Spenti']].map(([k, l]) => `<button data-cam="${k}" aria-pressed="${ls.get('cams', true) === !!k}">${l}</button>`).join('')}</div>
+  <p class="mut" style="margin:6px 0 12px">Limiti e autovelox fissi vengono da OpenStreetMap: possono mancare o essere vecchi, valgono sempre i cartelli. Incidenti e lavori in tempo reale richiedono una chiave gratuita TomTom.</p><button class="btn wide" data-a="tomtom">${ls.get('tt') ? 'Incidenti e lavori: attivi' : 'Attiva incidenti e lavori'}</button></section>
   <section class="sec"><h2>Backup</h2><p class="mut" style="margin:6px 0 12px">I dati stanno solo su questo dispositivo. Se cancelli l'app o i dati del browser li perdi: salva una copia ogni tanto.</p><div class="row wrap"><button class="btn g" data-a="backup">Salva copia</button><button class="btn g" data-a="restore">Ripristina</button></div></section>`;
 }
 async function editVeh(v) {
@@ -290,7 +323,16 @@ async function restore() {
   if (!await ask('Ripristinare la copia?', `${o.trips.length} giri e ${o.segs.length} tratti verranno aggiunti a quelli presenti.`, [['Ripristina', 1, 'pri'], ['Annulla', null]])) return;
   await db.write(['vehs', 'trips', 'tracks', 'segs', 'runs'].flatMap(k => o[k].map(x => [k, 'put', x]))); await load(); toast('Copia ripristinata'); render();
 }
+async function tomtom() {
+  const r = await form('Incidenti e lavori', [{ id: 'k', label: 'Chiave API TomTom', hint: 'Registrati su developer.tomtom.com, copia la chiave e incollala qui. Resta solo su questo telefono. Mentre guidi, TomTom riceve la zona in cui ti trovi.', value: ls.get('tt', '') }], 'Salva', ls.get('tt') ? 'Disattiva' : '');
+  if (!r) return; if (r === 'extra') { ls.set('tt', null); roads.inc = []; return render(); }
+  if (!/^[\w-]{16,}$/.test(r.k)) return toast('La chiave non sembra completa');
+  const [lo, la] = ls.get('pos', [7.68, 45.02]);
+  try { await roads.traffic({ la, lo }, r.k, true); toast('Incidenti e lavori attivi'); } catch (e) { if (e.message === 'chiave') return toast('TomTom non accetta questa chiave: controllala e riprova', 6000); toast('Chiave salvata, ma TomTom ora non risponde'); }
+  ls.set('tt', r.k); lookRoad.w = 0; render();
+}
 const actions = {
+  tomtom,
   start, stop, loc() { follow = true; gps(); if (last) movePuck(last, 0); hud(); }, gpx: importGPX, restore,
   back() { const v = view; go(v.cut ? { tab: 'trips', id: v.id } : v.from || { tab: v.tab }); },
   cut() { if (view.ctx.s.d.at(-1) < 300) return toast('Giro troppo corto per ricavarne un tratto'); go({ ...view, cut: true }); }, 'cut-save': saveCut, 'add-veh': () => editVeh(),
@@ -305,7 +347,7 @@ document.addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b || b.closest('dialog')) return; const d = b.dataset;
   if (d.tab) go({ tab: d.tab }); else if (d.trip) go({ tab: 'trips', id: d.trip, from: view.tab === 'segs' ? view : null }); else if (d.seg) go({ tab: 'segs', id: d.seg, from: view.tab === 'trips' ? view : null });
   else if (d.veh) { ls.set('veh', d.veh); hud(); } else if ('f' in d) go({ ...view, f: d.f || null }); else if (d.ev) editVeh(S.vehs.find(v => v.id === d.ev));
-  else if (d.th) { ls.set('theme', d.th); applyTheme(); map?.setStyle(styleUrl()); render(); }
+  else if (d.cam) { ls.set('cams', d.cam === '1'); render(); } else if (d.th) { ls.set('theme', d.th); applyTheme(); map?.setStyle(styleUrl()); render(); }
   else if (d.a) Promise.resolve(actions[d.a]?.()).catch(x => { console.error(x); toast('Operazione non riuscita'); });
 });
 mq.addEventListener('change', () => { if (ls.get('theme', 'auto') === 'auto') map?.setStyle(styleUrl()); });
